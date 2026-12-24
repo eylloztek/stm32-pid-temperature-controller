@@ -13,12 +13,160 @@ from pathlib import Path
 import serial
 import serial.tools.list_ports
 
-from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
-from matplotlib.figure import Figure
-from matplotlib.ticker import FuncFormatter, MaxNLocator
+
+class TemperaturePlot:
+    """Draw the chart with Tk primitives, keeping grid and line items between samples."""
+
+    SERIES = (("Temperature", "#1f77b4"), ("Set Point", "#e87914"), ("PID Output", "#249146"))
+
+    def __init__(self, parent, ticks):
+        self.ticks = ticks
+        self.frame = tk.Canvas(parent, bg="white", highlightthickness=0, borderwidth=0)
+        self.frame.pack(fill=tk.BOTH, expand=True)
+
+        # A separate drawing area clips traces outside the temperature range.
+        self.area = tk.Canvas(self.frame, bg="white", highlightthickness=0, borderwidth=0)
+        self.size = None
+        self.x_limits = self.pid_limits = None
+        self.traces = [[], [], []]
+        self.pending = None
+        self.data = ((), (), (), ())
+        self.frame.bind("<Configure>", self.request_draw)
+
+    def set_data(self, samples, temperature, setpoint, output):
+        # Hold references to the bounded history buffers, not copies of them.
+        self.data = (samples, temperature, setpoint, output)
+        self.request_draw()
+
+    def request_draw(self, event=None):
+        if self.pending is None:
+            self.pending = self.frame.after(33, self.draw)
+
+    def layout(self, w, h):
+        self.frame.delete("all")
+        self.area.delete("all")
+        self.traces = [[], [], []]
+        self.x_limits = self.pid_limits = None
+        self.size = (w, h)
+        self.left, self.top = 66, 62
+        self.width, self.height = w - 140, h - 118
+        self.area.place(x=self.left, y=self.top, width=self.width + 1, height=self.height + 1)
+        center = self.left + self.width / 2
+        middle = self.top + self.height / 2
+        text = self.frame.create_text
+        text(center, 16, text="PID Temperature Response", font=("Segoe UI", -16, "bold"))
+        text(center, h - 14, text="Sample", font=("Segoe UI", -13))
+        text(16, middle, text="Temperature / Set Point (°C)", angle=90, font=("Segoe UI", -13))
+        text(w - 16, middle, text="PID Output / PWM (%)", angle=90, font=("Segoe UI", -13))
+
+        for i, (name, color) in enumerate(self.SERIES):
+            x = center - 188 + 132 * i
+            self.frame.create_line(x, 40, x + 22, 40, fill=color, width=2)
+            text(x + 28, 40, text=name, anchor="w", font=("Segoe UI", -12))
+
+        step = self.height / (len(self.ticks) - 1)
+        font_size = max(8, min(12, int(step * 0.78)))
+        for i, value in enumerate(self.ticks):
+            y = round(self.height - i * step)
+            text(self.left - 8, self.top + y, text=str(value), anchor="e", font=("Segoe UI", -font_size))
+            color = "#bdc8d2" if value % 20 == 0 else "#e5e9ed"
+            self.area.create_line(0, y, self.width, y, fill=color)
+        self.area.create_rectangle(0, 0, self.width, self.height, outline="#73818d")
+
+    def update_axes(self, samples, output):
+        first, last = (samples[0], samples[-1]) if samples else (0, 100)
+        if first == last:
+            first, last = first - 1, last + 1
+
+        if self.x_limits != (first, last):
+            self.x_limits = (first, last)
+            self.frame.delete("samples")
+            self.area.delete("samples")
+            count = min(5, last - first)
+            for i in range(count + 1):
+                value = first + round(i * (last - first) / count)
+                x = round((value - first) * self.width / (last - first))
+                self.frame.create_text(self.left + x, self.top + self.height + 16,
+                                       text=str(value), font=("Segoe UI", -11), tags="samples")
+                if 0 < i < count:
+                    self.area.create_line(x, 0, x, self.height, fill="#e5e9ed", tags="samples")
+            self.area.tag_lower("samples")
+
+        values = [v for v in output if math.isfinite(v)]
+        low, high = 0.0, 100.0
+        if values:
+            low, high = min(values), max(values)
+            span = high - low
+            padding = (10.0 - span) / 2 if span < 10 else 0.15 * span
+            low, high = low - padding, high + padding
+
+        if self.pid_limits != (low, high):
+            self.pid_limits = (low, high)
+            self.frame.delete("pwm")
+            for i in range(6):
+                y = self.top + self.height * (1 - i / 5)
+                value = low + (high - low) * i / 5
+                label = f"{value:.2f}".rstrip("0").rstrip(".")
+                self.frame.create_text(self.left + self.width + 8, y, text=label, anchor="w",
+                                       font=("Segoe UI", -11), tags="pwm")
+
+    def draw_trace(self, index, xs, values, limits):
+        low, high = limits
+        scale = self.height / (high - low)
+        color = self.SERIES[index][1]
+        items = self.traces[index]
+        used = 0
+        points = []
+
+        # Missing PWM readings must break the trace instead of joining across gaps.
+        def finish_segment():
+            nonlocal used
+            if not points:
+                return
+            if len(points) == 2:
+                points.extend((points[0] + 0.5, points[1]))
+            if used == len(items):
+                items.append(self.area.create_line(*points, fill=color, width=2, capstyle="round"))
+            else:
+                self.area.coords(items[used], *points)
+            used += 1
+            points.clear()
+
+        for x, value in zip(xs, values):
+            if math.isfinite(value):
+                points.extend((x, (high - value) * scale))
+            else:
+                finish_segment()
+        finish_segment()
+        for item in items[used:]:
+            self.area.delete(item)
+        del items[used:]
+
+    def draw(self):
+        self.pending = None
+        w, h = self.frame.winfo_width(), self.frame.winfo_height()
+        if w < 160 or h < 140:
+            return
+        if self.size != (w, h):
+            self.layout(w, h)
+        samples, temperature, setpoint, output = self.data
+        self.update_axes(samples, output)
+        first, last = self.x_limits
+        scale = self.width / (last - first)
+        xs = [(sample - first) * scale for sample in samples]
+        limits = self.ticks[0], self.ticks[-1]
+        self.draw_trace(0, xs, temperature, limits)
+        self.draw_trace(1, xs, setpoint, limits)
+        self.draw_trace(2, xs, output, self.pid_limits)
 
 
 class PIDTemperatureControllerGUI:
+    TEMPERATURE_MIN_C = -60
+    TEMPERATURE_MAX_C = 160
+    TEMPERATURE_TICK_C = 5
+    RX_QUEUE_SIZE = 512
+    RX_BATCH_SIZE = 32
+
     UART_VALUE_PATTERN = re.compile(
         r"([A-Za-z][A-Za-z0-9_ °C%/-]*)\s*[:=]\s*"
         r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)"
@@ -132,7 +280,8 @@ class PIDTemperatureControllerGUI:
         self.serial_thread = None
         self.running = False
         self.plot_enabled = False
-        self.rx_queue = queue.Queue()
+        self.rx_queue = queue.Queue(maxsize=self.RX_QUEUE_SIZE)
+        self.rx_timer = None
 
         self.max_points = 300
         self.time_data = deque(maxlen=self.max_points)
@@ -194,7 +343,6 @@ class PIDTemperatureControllerGUI:
         self.create_widgets()
         self.refresh_ports()
         self.update_plot()
-        self.process_serial_queue()
 
     def create_widgets(self):
         main_frame = tk.Frame(self.root, bg="#d7e8f6")
@@ -704,53 +852,8 @@ class PIDTemperatureControllerGUI:
         )
         graph_frame.pack(fill=tk.BOTH, expand=True)
 
-        self.figure = Figure(figsize=(7.8, 5.2), dpi=100)
-        self.ax = self.figure.add_subplot(111)
-
-        self.ax.set_title("PID Temperature Response")
-        self.ax.set_xlabel("Sample")
-        self.ax.set_ylabel("Temperature / Set Point (°C)")
-        self.ax.set_xlim(0, 100)
-        self.ax.set_ylim(0, 320)
-        self.ax.grid(True)
-
-        self.ax.yaxis.set_major_locator(MaxNLocator(nbins=8))
-        self.ax.yaxis.set_major_formatter(FuncFormatter(self.format_y_axis))
-
-        self.ax_pid = self.ax.twinx()
-        self.ax_pid.set_ylabel("PID Output / PWM (%)")
-        self.ax_pid.set_ylim(0, 100)
-
-        self.temperature_line, = self.ax.plot(
-            [],
-            [],
-            label="Temperature",
-            color="#1f77b4",
-            linewidth=1.8
-        )
-
-        self.setpoint_line, = self.ax.plot(
-            [],
-            [],
-            label="Set Point",
-            color="#ff7f0e",
-            linewidth=1.8
-        )
-
-        self.pid_output_line, = self.ax_pid.plot(
-            [],
-            [],
-            label="PID Output",
-            color="#2ca02c",
-            linewidth=1.8
-        )
-
-        lines1, labels1 = self.ax.get_legend_handles_labels()
-        lines2, labels2 = self.ax_pid.get_legend_handles_labels()
-        self.ax.legend(lines1 + lines2, labels1 + labels2, loc="upper right")
-
-        self.canvas = FigureCanvasTkAgg(self.figure, master=graph_frame)
-        self.canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+        ticks = range(self.TEMPERATURE_MIN_C, self.TEMPERATURE_MAX_C + 1, self.TEMPERATURE_TICK_C)
+        self.plot = TemperaturePlot(graph_frame, ticks)
 
     def create_value_row(self, parent, label_text, text_variable, row):
         parent.grid_columnconfigure(1, weight=1)
@@ -845,8 +948,9 @@ class PIDTemperatureControllerGUI:
             )
 
             self.running = True
-            self.serial_thread = threading.Thread(target=self.read_serial, daemon=True)
+            self.serial_thread = threading.Thread(target=self.read_serial, args=(self.serial_port,), daemon=True)
             self.serial_thread.start()
+            self.rx_timer = self.root.after(20, self.process_serial_queue)
 
             self.status_label.config(text="CONNECTED", bg="#bfe6bf")
 
@@ -858,6 +962,9 @@ class PIDTemperatureControllerGUI:
     def disconnect_serial(self):
         self.running = False
         self.plot_enabled = False
+        if self.rx_timer is not None:
+            self.root.after_cancel(self.rx_timer)
+            self.rx_timer = None
 
         if self.serial_port:
             try:
@@ -871,64 +978,90 @@ class PIDTemperatureControllerGUI:
 
         self.serial_thread = None
         self.serial_port = None
+        self.rx_queue = queue.Queue(maxsize=self.RX_QUEUE_SIZE)
 
         self.status_label.config(text="DISCONNECTED", bg="#f2c6c6")
 
-    def read_serial(self):
-        while self.running:
+    def read_serial(self, port):
+        inbox = self.rx_queue
+
+        def enqueue(line):
+            # Apply backpressure without blocking disconnect on a full queue.
+            while self.running and self.serial_port is port:
+                try:
+                    inbox.put(line, timeout=0.05)
+                    return True
+                except queue.Full:
+                    continue
+            return False
+
+        pending = bytearray()
+        discarding = False
+        while self.running and self.serial_port is port:
             try:
-                if self.serial_port and self.serial_port.is_open:
-                    line = self.serial_port.readline().decode(
-                        "utf-8",
-                        errors="ignore"
-                    ).strip()
+                chunk = port.read(max(1, min(port.in_waiting, 4096)))
+            except (OSError, serial.SerialException, TypeError):
+                enqueue("SERIAL_ERROR")
+                return
 
-                    if line:
-                        self.rx_queue.put(line)
-
-            except serial.SerialException:
-                if self.running:
-                    self.rx_queue.put("SERIAL_ERROR")
-                break
+            if not chunk:
+                continue
+            pending.extend(chunk)
+            while True:
+                end = pending.find(b"\n")
+                if end < 0:
+                    # Bound memory even if a device stops sending line endings.
+                    if len(pending) > 4096:
+                        pending.clear()
+                        discarding = True
+                    break
+                if not discarding and end <= 4096:
+                    line = pending[:end].decode("utf-8", errors="ignore").strip()
+                    if line and not enqueue(line):
+                        return
+                del pending[:end + 1]
+                discarding = False
 
     def process_serial_queue(self):
-        while not self.rx_queue.empty():
-            line = self.rx_queue.get()
+        self.rx_timer = None
+        changed = False
+        for _ in range(self.RX_BATCH_SIZE):
+            try:
+                line = self.rx_queue.get_nowait()
+            except queue.Empty:
+                break
+            self.rx_queue.task_done()
 
             if line == "SERIAL_ERROR":
                 self.disconnect_serial()
                 messagebox.showerror("Serial Error", "Serial connection lost.")
-                continue
+                break
 
-            if self.handle_saved_pid_line(line):
-                continue
-
-            if self.handle_autotune_line(line):
+            if self.handle_saved_pid_line(line) or self.handle_autotune_line(line):
                 continue
 
             parsed = self.parse_uart_data(line)
-
             if parsed is None:
                 continue
 
             temperature, setpoint, pid_output, humidity, pressure, mode = parsed
             self.update_live_values(temperature, humidity, pressure, pid_output, mode)
-
             if self.plot_enabled:
                 self.sample_index += 1
-
                 self.time_data.append(self.sample_index)
                 self.temperature_data.append(temperature)
                 self.setpoint_data.append(setpoint)
-
-                if pid_output is None:
-                    self.pid_output_data.append(math.nan)
-                else:
-                    self.pid_output_data.append(pid_output)
-
+                self.pid_output_data.append(math.nan if pid_output is None else pid_output)
+                # Keep per-sample latching, but refresh the display once per batch.
                 self.update_response_metrics()
+                changed = True
 
-        self.root.after(20, self.process_serial_queue)
+        if changed:
+            self.refresh_metric_labels()
+            self.update_plot()
+        if self.running:
+            delay = 20 if self.rx_queue.empty() else 1
+            self.rx_timer = self.root.after(delay, self.process_serial_queue)
 
     def parse_uart_data(self, line):
         matches = self.UART_VALUE_PATTERN.findall(line)
@@ -1041,44 +1174,6 @@ class PIDTemperatureControllerGUI:
 
         return normalized
 
-    @staticmethod
-    def format_y_axis(value, _):
-        abs_value = abs(value)
-
-        if abs_value == 0:
-            return "0"
-
-        if abs_value < 0.01:
-            return f"{value:.4f}".rstrip("0").rstrip(".")
-
-        if abs_value < 1:
-            return f"{value:.3f}".rstrip("0").rstrip(".")
-
-        if abs_value < 10:
-            return f"{value:.2f}".rstrip("0").rstrip(".")
-
-        if abs_value < 100:
-            return f"{value:.1f}".rstrip("0").rstrip(".")
-
-        return f"{value:.0f}"
-
-    def set_dynamic_ylim(self, axis, values, min_span, margin_ratio=0.15):
-        y_min = min(values)
-        y_max = max(values)
-
-        center = (y_min + y_max) / 2.0
-        span = y_max - y_min
-
-        if span < min_span:
-            y_min = center - (min_span / 2.0)
-            y_max = center + (min_span / 2.0)
-        else:
-            margin = span * margin_ratio
-            y_min -= margin
-            y_max += margin
-
-        axis.set_ylim(y_min, y_max)
-
     def reset_metrics(self):
         self.latched_rise_time = None
         self.latched_settling_time = None
@@ -1121,7 +1216,6 @@ class PIDTemperatureControllerGUI:
         metrics = self.calculate_response_metrics()
 
         if metrics is None:
-            self.refresh_metric_labels()
             return
 
         rise_time = metrics["rise_time"]
@@ -1145,17 +1239,13 @@ class PIDTemperatureControllerGUI:
 
         self.latest_steady_state_error = steady_state_error
 
-        self.refresh_metric_labels()
-
     def calculate_response_metrics(self):
         temperature_values = list(self.temperature_data)
-        setpoint_values = list(self.setpoint_data)
-
-        if len(temperature_values) < 5 or len(setpoint_values) < 5:
+        if len(temperature_values) < 5 or len(self.setpoint_data) < 5:
             return None
 
         initial_value = temperature_values[0]
-        final_setpoint = setpoint_values[-1]
+        final_setpoint = self.setpoint_data[-1]
 
         step_amplitude = final_setpoint - initial_value
         abs_step = abs(step_amplitude)
@@ -1203,26 +1293,16 @@ class PIDTemperatureControllerGUI:
 
         settling_tolerance = max(0.02 * abs(final_setpoint), 0.20)
 
-        settling_index = None
-        settling_required_samples = 10
+        # Only the trailing uninterrupted run inside the tolerance band counts.
+        settled_samples = 0
+        for value in reversed(temperature_values):
+            if not abs(value - final_setpoint) <= settling_tolerance:
+                break
+            settled_samples += 1
 
-        if len(temperature_values) >= settling_required_samples:
-            for i in range(len(temperature_values) - settling_required_samples + 1):
-                remaining_values = temperature_values[i:]
-
-                is_settled = all(
-                    abs(value - final_setpoint) <= settling_tolerance
-                    for value in remaining_values
-                )
-
-                if is_settled:
-                    settling_index = i
-                    break
-
-        if settling_index is None:
-            settling_time = None
-        else:
-            settling_time = settling_index * self.sample_time_s
+        settling_time = None
+        if settled_samples >= 10:
+            settling_time = (len(temperature_values) - settled_samples) * self.sample_time_s
 
         steady_state_window = min(20, len(temperature_values))
         steady_state_average = (
@@ -1241,45 +1321,7 @@ class PIDTemperatureControllerGUI:
         }
 
     def update_plot(self):
-        self.temperature_line.set_data(self.time_data, self.temperature_data)
-        self.setpoint_line.set_data(self.time_data, self.setpoint_data)
-        self.pid_output_line.set_data(self.time_data, self.pid_output_data)
-
-        if len(self.time_data) >= 1:
-            x_min = self.time_data[0]
-            x_max = self.time_data[-1]
-
-            if x_min == x_max:
-                self.ax.set_xlim(x_min - 1, x_max + 1)
-            else:
-                self.ax.set_xlim(x_min, x_max)
-
-            self.ax_pid.set_xlim(self.ax.get_xlim())
-
-            left_values = list(self.temperature_data) + list(self.setpoint_data)
-            left_values = [
-                value for value in left_values
-                if math.isfinite(value)
-            ]
-
-            right_values = [
-                value for value in self.pid_output_data
-                if math.isfinite(value)
-            ]
-
-            if left_values:
-                self.ax.set_ylim(0, 320)
-
-            if right_values:
-                self.set_dynamic_ylim(self.ax_pid, right_values, min_span=10.0)
-            else:
-                self.ax_pid.set_ylim(0, 100)
-
-            self.ax.yaxis.set_major_locator(MaxNLocator(nbins=8))
-            self.ax_pid.yaxis.set_major_locator(MaxNLocator(nbins=8))
-
-        self.canvas.draw_idle()
-        self.root.after(50, self.update_plot)
+        self.plot.set_data(self.time_data, self.temperature_data, self.setpoint_data, self.pid_output_data)
 
     def send_uart_command(self, command):
         if not self.serial_port or not self.serial_port.is_open:
@@ -1940,12 +1982,8 @@ class PIDTemperatureControllerGUI:
 
         self.sample_index = 0
 
-        self.ax.set_xlim(0, 100)
-        self.ax.set_ylim(0, 320)
-        self.ax_pid.set_ylim(0, 100)
-
         self.reset_metrics()
-        self.canvas.draw_idle()
+        self.update_plot()
 
     def send_all_parameters(self):
         setpoint = self.get_float_from_entry(self.setpoint_entry, "Set Point")
