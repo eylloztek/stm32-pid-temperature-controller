@@ -19,59 +19,185 @@ class TemperaturePlot:
 
     SERIES = (("Temperature", "#1f77b4"), ("Set Point", "#e87914"), ("PID Output", "#249146"))
 
+    # Pixels per 5 °C interval. Zero fits the entire range into the panel.
+    ROW_HEIGHTS = (0, 6, 9, 12, 16, 24, 32, 48)
+    DETAIL = 16
+    TOP = 12
+    BOTTOM = 12
+
     def __init__(self, parent, ticks):
         self.ticks = ticks
-        self.frame = tk.Canvas(parent, bg="white", highlightthickness=0, borderwidth=0)
-        self.frame.pack(fill=tk.BOTH, expand=True)
-
-        # A separate drawing area clips traces outside the temperature range.
-        self.area = tk.Canvas(self.frame, bg="white", highlightthickness=0, borderwidth=0)
+        self.maxima = sorted({160, ticks[-1], 950})
+        self.row_height = self.DETAIL
         self.size = None
         self.x_limits = self.pid_limits = None
         self.traces = [[], [], []]
         self.pending = None
         self.data = ((), (), (), ())
+        self.anchor = (25.0, None)
+        self.focus_first_sample = True
+
+        bar = tk.Frame(parent, bg="#d7e8f6")
+        bar.pack(fill=tk.X, pady=(0, 6))
+        self.ranges = ttk.Combobox(bar, width=16, state="readonly",
+                                   values=[f"{ticks[0]} to {high} °C" for high in self.maxima])
+        self.ranges.current(self.maxima.index(ticks[-1]))
+        self.ranges.pack(side=tk.LEFT, padx=(0, 8))
+        self.ranges.bind("<<ComboboxSelected>>", self.change_range)
+
+        self.minus = ttk.Button(bar, text="−", width=3, command=lambda: self.zoom(-1))
+        self.plus = ttk.Button(bar, text="+", width=3, command=lambda: self.zoom(1))
+        self.zoom_label = tk.Label(bar, width=5, bg="#d7e8f6")
+        for widget in (self.minus, self.zoom_label, self.plus):
+            widget.pack(side=tk.LEFT)
+        ttk.Button(bar, text="Fit", width=5, command=lambda: self.set_zoom(0)).pack(side=tk.LEFT, padx=(8, 2))
+        ttk.Button(bar, text="Go to data", width=11, command=self.go_to_data).pack(side=tk.LEFT)
+
+        # Keep the legend and the sample axis visible while the graph scrolls.
+        self.header = tk.Canvas(parent, height=50, bg="white", highlightthickness=0, borderwidth=0)
+        self.header.pack(fill=tk.X)
+        self.footer = tk.Canvas(parent, height=42, bg="white", highlightthickness=0, borderwidth=0)
+        self.footer.pack(side=tk.BOTTOM, fill=tk.X)
+
+        # Use the canvas's virtual coordinates rather than a tall bitmap or a second plot.
+        self.frame = tk.Canvas(parent, bg="white", highlightthickness=0, borderwidth=0)
+        self.scrollbar = ttk.Scrollbar(parent, orient=tk.VERTICAL, command=self.scroll)
+        self.scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        self.frame.configure(yscrollcommand=self.scrollbar.set)
+        self.frame.pack(fill=tk.BOTH, expand=True)
         self.frame.bind("<Configure>", self.request_draw)
+        for event in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.frame.bind(event, self.on_wheel)
+        self.frame.bind("<ButtonPress-1>", self.start_drag)
+        self.frame.bind("<B1-Motion>", self.drag)
+        self.frame.bind("<ButtonRelease-1>", lambda event: self.frame.configure(cursor=""))
+
+    def change_range(self, _event=None):
+        high = self.maxima[self.ranges.current()]
+        self.ticks = range(self.ticks[0], high + 1, self.ticks.step)
+        self.anchor = (self.latest_temperature(), None)
+        self.request_draw()
+
+    def latest_temperature(self):
+        for series in self.data[1:3]:
+            if series and math.isfinite(series[-1]):
+                return series[-1]
+        return 25.0
+
+    def go_to_data(self):
+        self.anchor = (self.latest_temperature(), None)
+        self.row_height = max(self.DETAIL, self.row_height)
+        self.request_draw()
+
+    def temperature_at(self, y):
+        # Use the last rendered scale while a resize or another zoom is pending.
+        high = self.size[2]
+        return high - (self.frame.canvasy(y) - self.TOP) * (high - self.ticks[0]) / self.height
+
+    def set_zoom(self, row_height, y=None):
+        if self.size and self.anchor is None:
+            pos = self.size[1] / 2 if y is None else y
+            self.anchor = (self.temperature_at(pos), y)
+        self.row_height = row_height
+        self.focus_first_sample = False
+        self.request_draw()
+
+    def zoom_levels(self):
+        fit = (self.frame.winfo_height() - self.TOP - self.BOTTOM) / (len(self.ticks) - 1)
+        return [0] + [step for step in self.ROW_HEIGHTS if step > fit and step > 0]
+
+    def zoom(self, direction, y=None):
+        levels = self.zoom_levels()
+        current = self.row_height if self.row_height in levels else 0
+        index = levels.index(current) + direction
+        if 0 <= index < len(levels):
+            self.set_zoom(levels[index], y)
+
+    def scroll(self, *args):
+        self.focus_first_sample = False
+        self.frame.yview(*args)
+
+    def on_wheel(self, event):
+        if event.num in (4, 5):
+            steps = 1 if event.num == 4 else -1
+        elif event.delta:
+            steps = (1 if event.delta > 0 else -1) * max(1, abs(event.delta) // 120)
+        else:
+            return "break"
+        if event.state & 0x0004:  # Control
+            self.zoom(1 if steps > 0 else -1, event.y)
+        else:
+            self.scroll("scroll", -steps, "units")
+        return "break"
+
+    def start_drag(self, event):
+        self.frame.scan_mark(0, event.y)
+        self.frame.configure(cursor="hand2")
+
+    def drag(self, event):
+        self.focus_first_sample = False
+        self.frame.scan_dragto(0, event.y, gain=1)
 
     def set_data(self, samples, temperature, setpoint, output):
         # Hold references to the bounded history buffers, not copies of them.
         self.data = (samples, temperature, setpoint, output)
+        if self.focus_first_sample and temperature:
+            self.anchor = (self.latest_temperature(), None)
+            self.focus_first_sample = False
         self.request_draw()
 
     def request_draw(self, event=None):
         if self.pending is None:
             self.pending = self.frame.after(33, self.draw)
 
-    def layout(self, w, h):
+    def layout(self, w, viewport):
+        if self.size and self.anchor is None:
+            self.anchor = (self.temperature_at(self.size[1] / 2), None)
+        self.header.delete("all")
+        self.footer.delete("all")
         self.frame.delete("all")
-        self.area.delete("all")
         self.traces = [[], [], []]
         self.x_limits = self.pid_limits = None
-        self.size = (w, h)
-        self.left, self.top = 66, 62
-        self.width, self.height = w - 140, h - 118
-        self.area.place(x=self.left, y=self.top, width=self.width + 1, height=self.height + 1)
+        self.size = (w, viewport, self.ticks[-1], self.row_height)
+        self.left, self.top = 66, self.TOP
+        self.width = w - 140
+        self.height = max(viewport - self.TOP - self.BOTTOM, (len(self.ticks) - 1) * self.row_height)
+        h = self.height + self.TOP + self.BOTTOM
+        self.frame.configure(scrollregion=(0, 0, w, h))
+        self.minus.configure(state="disabled" if h == viewport else "normal")
+        at_max = self.row_height == self.ROW_HEIGHTS[-1] or len(self.zoom_levels()) == 1
+        self.plus.configure(state="disabled" if at_max else "normal")
+        self.zoom_label.configure(text="Fit" if h == viewport else f"{self.row_height / self.DETAIL:.0%}")
+
+        # Only thin the labels when zoomed out. Every 5 °C grid line stays visible.
+        step = self.height / (len(self.ticks) - 1)
+        stride = next(n for n in (1, 2, 4, 5, 10, 20, 50, 100, 200) if n * step >= 14)
+        text = self.frame.create_text
+        for i, value in enumerate(self.ticks):
+            y = self.top + round(self.height - i * step)
+            ends = value in (self.ticks[0], self.ticks[-1])
+            room = min(i, len(self.ticks) - 1 - i) * step >= 14
+            if ends or (room and value % (stride * self.ticks.step) == 0):
+                text(self.left - 8, y, text=str(value), anchor="e", font=("Segoe UI", -11))
+            color = "#bdc8d2" if value % 20 == 0 else "#e5e9ed"
+            self.frame.create_line(self.left, y, self.left + self.width, y, fill=color)
+        self.frame.create_rectangle(self.left, self.top, self.left + self.width, self.top + self.height, outline="#73818d")
+
+        # Clip traces to the plot without altering any measurements.
+        for y1, y2 in ((0, self.top - 1), (self.top + self.height + 1, h)):
+            self.frame.create_rectangle(self.left, y1, self.left + self.width + 2, y2, fill="white",
+                                        outline="", tags="margin")
         center = self.left + self.width / 2
         middle = self.top + self.height / 2
-        text = self.frame.create_text
-        text(center, 16, text="PID Temperature Response", font=("Segoe UI", -16, "bold"))
-        text(center, h - 14, text="Sample", font=("Segoe UI", -13))
+        self.header.create_text(center, 16, text="PID Temperature Response", font=("Segoe UI", -16, "bold"))
+        self.footer.create_text(center, 28, text="Sample", font=("Segoe UI", -13))
         text(16, middle, text="Temperature / Set Point (°C)", angle=90, font=("Segoe UI", -13))
         text(w - 16, middle, text="PID Output / PWM (%)", angle=90, font=("Segoe UI", -13))
-
         for i, (name, color) in enumerate(self.SERIES):
-            x = center - 188 + 132 * i
-            self.frame.create_line(x, 40, x + 22, 40, fill=color, width=2)
-            text(x + 28, 40, text=name, anchor="w", font=("Segoe UI", -12))
-
-        step = self.height / (len(self.ticks) - 1)
-        font_size = max(8, min(12, int(step * 0.78)))
-        for i, value in enumerate(self.ticks):
-            y = round(self.height - i * step)
-            text(self.left - 8, self.top + y, text=str(value), anchor="e", font=("Segoe UI", -font_size))
-            color = "#bdc8d2" if value % 20 == 0 else "#e5e9ed"
-            self.area.create_line(0, y, self.width, y, fill=color)
-        self.area.create_rectangle(0, 0, self.width, self.height, outline="#73818d")
+            x = center - 219 + 150 * i
+            self.header.create_line(x, 39, x + 22, 39, fill=color, width=2)
+            unit = "%" if i == 2 else "°C"
+            self.header.create_text(x + 28, 39, text=f"{name} ({unit})", anchor="w", font=("Segoe UI", -12))
 
     def update_axes(self, samples, output):
         first, last = (samples[0], samples[-1]) if samples else (0, 100)
@@ -80,17 +206,18 @@ class TemperaturePlot:
 
         if self.x_limits != (first, last):
             self.x_limits = (first, last)
-            self.frame.delete("samples")
-            self.area.delete("samples")
+            self.footer.delete("samples")
+            self.frame.delete("sample_grid")
             count = min(5, last - first)
             for i in range(count + 1):
                 value = first + round(i * (last - first) / count)
                 x = round((value - first) * self.width / (last - first))
-                self.frame.create_text(self.left + x, self.top + self.height + 16,
+                self.footer.create_text(self.left + x, 9,
                                        text=str(value), font=("Segoe UI", -11), tags="samples")
                 if 0 < i < count:
-                    self.area.create_line(x, 0, x, self.height, fill="#e5e9ed", tags="samples")
-            self.area.tag_lower("samples")
+                    self.frame.create_line(self.left + x, self.top, self.left + x, self.top + self.height,
+                                           fill="#e5e9ed", tags="sample_grid")
+            self.frame.tag_lower("sample_grid")
 
         values = [v for v in output if math.isfinite(v)]
         low, high = 0.0, 100.0
@@ -103,9 +230,10 @@ class TemperaturePlot:
         if self.pid_limits != (low, high):
             self.pid_limits = (low, high)
             self.frame.delete("pwm")
-            for i in range(6):
-                y = self.top + self.height * (1 - i / 5)
-                value = low + (high - low) * i / 5
+            count = max(5, self.height // 110)
+            for i in range(count + 1):
+                y = self.top + self.height * (1 - i / count)
+                value = low + (high - low) * i / count
                 label = f"{value:.2f}".rstrip("0").rstrip(".")
                 self.frame.create_text(self.left + self.width + 8, y, text=label, anchor="w",
                                        font=("Segoe UI", -11), tags="pwm")
@@ -126,20 +254,21 @@ class TemperaturePlot:
             if len(points) == 2:
                 points.extend((points[0] + 0.5, points[1]))
             if used == len(items):
-                items.append(self.area.create_line(*points, fill=color, width=2, capstyle="round"))
+                items.append(self.frame.create_line(*points, fill=color, width=2, capstyle="round"))
+                self.frame.tag_lower(items[-1], "margin")
             else:
-                self.area.coords(items[used], *points)
+                self.frame.coords(items[used], *points)
             used += 1
             points.clear()
 
         for x, value in zip(xs, values):
             if math.isfinite(value):
-                points.extend((x, (high - value) * scale))
+                points.extend((x, self.top + (high - value) * scale))
             else:
                 finish_segment()
         finish_segment()
         for item in items[used:]:
-            self.area.delete(item)
+            self.frame.delete(item)
         del items[used:]
 
     def draw(self):
@@ -147,13 +276,19 @@ class TemperaturePlot:
         w, h = self.frame.winfo_width(), self.frame.winfo_height()
         if w < 160 or h < 140:
             return
-        if self.size != (w, h):
+        if self.size != (w, h, self.ticks[-1], self.row_height):
             self.layout(w, h)
+        if self.anchor is not None:
+            value, pointer = self.anchor
+            fraction = (self.ticks[-1] - value) / (self.ticks[-1] - self.ticks[0])
+            offset = self.top + fraction * self.height - (h / 2 if pointer is None else pointer)
+            self.frame.yview_moveto(offset / (self.top + self.height + self.BOTTOM))
+            self.anchor = None
         samples, temperature, setpoint, output = self.data
         self.update_axes(samples, output)
         first, last = self.x_limits
         scale = self.width / (last - first)
-        xs = [(sample - first) * scale for sample in samples]
+        xs = [self.left + (sample - first) * scale for sample in samples]
         limits = self.ticks[0], self.ticks[-1]
         self.draw_trace(0, xs, temperature, limits)
         self.draw_trace(1, xs, setpoint, limits)
@@ -162,7 +297,7 @@ class TemperaturePlot:
 
 class PIDTemperatureControllerGUI:
     TEMPERATURE_MIN_C = -60
-    TEMPERATURE_MAX_C = 160
+    TEMPERATURE_MAX_C = 900
     TEMPERATURE_TICK_C = 5
     RX_QUEUE_SIZE = 512
     RX_BATCH_SIZE = 32
@@ -1387,7 +1522,7 @@ class PIDTemperatureControllerGUI:
             self.clear_graph()
 
     def on_gain_preset_selected(self, _event=None):
-        self.apply_gain_preset(send_to_stm=False, show_message=False)
+        self.apply_gain_preset()
 
     def get_selected_gain_preset(self):
         preset_name = self.gain_preset_combo.get().strip()
@@ -1401,7 +1536,7 @@ class PIDTemperatureControllerGUI:
 
         return preset_name, self.PID_GAIN_PRESETS[preset_name]
 
-    def apply_gain_preset(self, send_to_stm=False, show_message=True):
+    def apply_gain_preset(self, send_to_stm=False):
         selected = self.get_selected_gain_preset()
 
         if selected is None:
@@ -1414,12 +1549,13 @@ class PIDTemperatureControllerGUI:
         self.set_entry_value(self.kd_entry, gains["kd"])
 
         self.current_gain_preset = gains["rule"]
-        self.gain_preset_info_var.set(
+        summary = (
             f"{preset_name}: Kp={self.format_gain(gains['kp'])}, "
             f"Ki={self.format_gain(gains['ki'])}, "
             f"Kd={self.format_gain(gains['kd'])}"
         )
 
+        self.gain_preset_info_var.set(summary)
         if send_to_stm:
             if not self.serial_port or not self.serial_port.is_open:
                 messagebox.showwarning(
@@ -1440,24 +1576,12 @@ class PIDTemperatureControllerGUI:
                     return False
 
             self.clear_graph()
-
-        if show_message:
-            if send_to_stm:
-                messagebox.showinfo(
-                    "Preset Gains Sent",
-                    f"{preset_name} gains were applied and sent to STM32."
-                )
-            else:
-                messagebox.showinfo(
-                    "Preset Gains Applied",
-                    f"{preset_name} gains were applied to the GUI fields."
-                )
+            self.gain_preset_info_var.set(f"Sent via UART · {summary}")
 
         return True
 
     def send_gain_preset(self):
-        self.apply_gain_preset(send_to_stm=True, show_message=True)
-
+        self.apply_gain_preset(send_to_stm=True)
 
     def get_current_pid_config(self):
         setpoint = self.get_float_from_entry(self.setpoint_entry, "Set Point")

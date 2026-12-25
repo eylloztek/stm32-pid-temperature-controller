@@ -81,13 +81,12 @@ The STM32 firmware also sends telemetry data over UART. A Python Tkinter GUI rec
 - Python 3.x
 - Tkinter
 - PySerial
-- Matplotlib
 - Built-in `json`, `pathlib`, and `datetime` modules for local PID configuration storage
 
 Install the required Python packages:
 
 ```bash
-pip install pyserial matplotlib opentelemetry-api
+pip install pyserial
 ```
 
 Tkinter is usually included with Python on Windows. On Linux, it may need to be installed separately depending on the distribution.
@@ -706,6 +705,8 @@ KI:<value>
 KD:<value>
 ```
 
+After all three commands are sent, the preset panel shows **Sent via UART** without an OK dialog. This reports a local send, not an acknowledgment from the board. Connection and write errors still appear as dialogs.
+
 If **START** is clicked after selecting a preset, the GUI sends the selected mode, setpoint, current PID gain values, and then the `START` command.
 
 ---
@@ -831,6 +832,17 @@ If STM32 returns a valid saved configuration, the GUI updates the `Set Point`, `
 ---
 
 ## GUI Graph
+
+The temperature axis defaults to **−60 °C to 900 °C** with a grid line every **5 °C**. The range selector also offers 160 °C and 950 °C upper limits. These are display settings only. Sensor specifications and firmware limits still apply.
+
+| Control | Action |
+|---|---|
+| Mouse wheel, vertical scrollbar or drag inside the graph | Scroll through the temperature range |
+| + / − or Ctrl + mouse wheel | Change the vertical scale. Ctrl + wheel zooms around the pointer |
+| Fit | Show the full range. Some labels are hidden to avoid overlap, but all 5 °C lines remain |
+| Go to data | Return to the latest plotted temperature with at least 100% zoom |
+
+The plot centers on the first sample at startup. Later samples preserve the current view so you can inspect another part of the graph.
 
 The graph displays:
 
