@@ -6,6 +6,13 @@
 #metadata
 .metadata/
 
+#build
+.venv/
+build/
+dist/
+release/
+*.spec
+
 #Debug
 Debug/
 debug/

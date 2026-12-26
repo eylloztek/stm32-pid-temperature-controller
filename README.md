@@ -4,6 +4,24 @@ A temperature control project based on **STM32 Nucleo F446RE**, **BME280**, a cu
 
 The project supports both **cooling** and **heating** control modes. In cooling mode, the PID output can drive a fan. In heating mode, the PID output can drive a heater.
 
+## Download the PID Temperature GUI
+
+**[Download for Windows x64 (ZIP)](https://github.com/eylloztek/stm32-pid-temperature-controller/releases/download/v0.1.0-beta.1/PID-Temperature-GUI-0.1.0-beta.1-win-x64.zip)** · **v0.1.0-beta.1** · Pre-release
+
+The Windows package includes the desktop application, Python runtime, and required libraries. Extract the ZIP and open `PID-Temperature-GUI.exe`. You can run the application without installing Python, downloading a separate `.py` file, or cloning the STM32 project.
+
+The GUI runs on your computer. The microcontroller reads the sensor, runs the PID loop, and drives the actuator. If your board already runs compatible firmware, you can connect it directly to the GUI. To build the controller on a Nucleo-F446RE, follow [Running the Project](#running-the-project).
+
+| Download | When to use it |
+|---|---|
+| [Windows x64 application](https://github.com/eylloztek/stm32-pid-temperature-controller/releases/download/v0.1.0-beta.1/PID-Temperature-GUI-0.1.0-beta.1-win-x64.zip) | Run the packaged GUI on 64-bit Windows. |
+| [GUI source code](https://github.com/eylloztek/stm32-pid-temperature-controller/releases/download/v0.1.0-beta.1/PID-Temperature-GUI-0.1.0-beta.1-source.zip) | Inspect or modify the Python application. See [Python Side](#python-side) for dependencies. |
+| [SHA256SUMS.txt](https://github.com/eylloztek/stm32-pid-temperature-controller/releases/download/v0.1.0-beta.1/SHA256SUMS.txt) | Compare the SHA-256 hash of your download with the value for the matching filename. |
+
+The links above point to [v0.1.0-beta.1](https://github.com/eylloztek/stm32-pid-temperature-controller/releases/tag/v0.1.0-beta.1). For newer builds, open [Releases](https://github.com/eylloztek/stm32-pid-temperature-controller/releases) and select the file ending in `-win-x64.zip` under **Assets**. GitHub's automatically generated **Source code (zip)** contains the repository files and does not include the Windows executable.
+
+[Connect a different board](#using-the-gui-with-other-microcontrollers) · [Configure the graph](#custom-temperature-range-and-grid-step) · [View the GUI](#python-gui-overview)
+
 ---
 
 ## Project Overview
@@ -27,8 +45,10 @@ The STM32 firmware also sends telemetry data over UART. A Python Tkinter GUI rec
 - Custom BME280 driver
 - BME280 temperature, humidity, and pressure measurement
 - SSD1306 OLED display support
+- [Standalone Windows x64 GUI](#download-the-pid-temperature-gui) with a bundled Python runtime
 - UART communication with Python GUI
 - Real-time temperature and setpoint plotting
+- [Custom temperature limits and grid spacing](#custom-temperature-range-and-grid-step) with automatic local storage
 - PID output / PWM percentage plotting
 - Cooling and heating mode selection
 - Manual PID gain presets in the Python GUI
@@ -76,7 +96,13 @@ The STM32 firmware also sends telemetry data over UART. A Python Tkinter GUI rec
 - `menu.h` / `menu.c`
 - Updated linker script with reserved PID Flash storage area
 
+### Standalone Windows GUI
+
+For the [Windows x64 package](#download-the-pid-temperature-gui), extract the archive to a folder you can access and launch the executable from that folder. You can open the GUI and configure the graph before connecting a board. Live measurements require a serial connection to a device that sends compatible telemetry.
+
 ### Python Side
+
+The following requirements apply when you run the GUI from source. If you use the Windows executable, skip this setup.
 
 - Python 3.x
 - Tkinter
@@ -641,7 +667,9 @@ Main GUI sections:
 
 ---
 
-<img width="1279" height="763" alt="image" src="https://github.com/user-attachments/assets/46189818-ec49-482e-8142-02f50bf6ab45" />
+<p align="center">
+  <img src="docs/images/gui.png" alt="PID Temperature Controller GUI" width="100%">
+</p>
 
 ---
 
@@ -657,6 +685,29 @@ The GUI should match the STM32 USART2 configuration:
 | Parity | None |
 
 After selecting the correct COM port, click `Connect`.
+
+### Using the GUI with Other Microcontrollers
+
+The desktop application communicates through a serial port. To use it with another microcontroller, match the port settings to your firmware and start by checking the incoming data. The example below uses the project's default settings of 115200 baud, 8 data bits, no parity, and 1 stop bit.
+
+For a basic connection test, send one line per sample. End each line with a newline (`\n` or `\r\n`). The following two lines represent consecutive samples.
+
+```text
+SetPoint: 25.00 Temperature: 25.40 PIDOutput: 32.00
+SetPoint: 25.00 Temperature: 25.20 PIDOutput: 18.00
+```
+
+The GUI needs both `SetPoint` and `Temperature` on each normal telemetry line. In this example, the target stays at 25 °C while the measured temperature falls by 0.20 °C. The reported output drops from 32% to 18%. If the device omits `PIDOutput`, the GUI leaves a gap in the output trace for that sample. The [full telemetry format](#uart-telemetry-format) also includes humidity, pressure, and control mode.
+
+| GUI action | What happens on the serial connection |
+|---|---|
+| **Connect** | The GUI opens the selected port and updates the live fields when valid telemetry arrives. |
+| **START** | The GUI sends the mode, setpoint, and PID gains, followed by `START`. Once sent, it clears the previous plot and begins recording incoming samples. |
+| **STOP** | The GUI stops adding samples to the plot and sends `STOP`. The device firmware determines how the actuator responds. |
+| **START AUTOTUNE** | The GUI sends the tuning parameters and requests a relay autotune run. The firmware performs the test and returns progress and results. |
+| **Custom...**, **Fit**, or zoom | The GUI changes the graph locally without sending a command to the board. |
+
+If the live temperature updates but the graph is empty, check whether plotting has started. **START** also sends controller settings. Review the selected mode, setpoint, gains, and your firmware's [command handling](#uart-commands) before using it. A controller that only transmits readings can supply live data, but it needs command support to change gains, run autotuning, or save settings to Flash.
 
 ---
 
@@ -791,6 +842,19 @@ The load source can be selected from:
 | `GUI` | Loads values from the local `saved_pid_values.json` file into the GUI fields. |
 | `STM32 Flash` | Sends `LOAD_PID_FLASH` to STM32 and updates the GUI fields from the returned `SavedPID: LOAD_OK` response. |
 
+### Local Files and Storage Locations
+
+The GUI keeps the controller configuration and the graph preferences in separate files. This lets you zoom in on a response or change the temperature range without overwriting a set of tuned PID gains.
+
+| File | Windows executable | Running the Python script |
+|---|---|---|
+| `saved_pid_values.json` | `%LOCALAPPDATA%\PID-Temperature-GUI` | In the same directory as `pid_temperature_controller_gui.py` |
+| `graph_settings.json` | `%LOCALAPPDATA%\PID-Temperature-GUI` | The same folder on Windows, or `~/PID-Temperature-GUI` when `LOCALAPPDATA` is unset |
+
+To find the Windows files, paste `%LOCALAPPDATA%\PID-Temperature-GUI` into the File Explorer address bar after saving your settings. If you switch from the Python script to the executable, the two versions look for saved PID values in different folders. To reuse a saved configuration, close the GUI, back up any existing destination file, and copy `saved_pid_values.json` from the script directory into the Windows settings folder. Reopen the GUI, select **GUI** under **Load from**, and click **LOAD PID VALUES**. Review the values before starting control.
+
+#### Running from the Python Script
+
 The local GUI file is created next to the Python GUI script:
 
 ```text
@@ -809,6 +873,8 @@ Example local GUI configuration format:
     "saved_at": "2026-06-30T21:05:00"
 }
 ```
+
+#### Saving and Loading through STM32 Flash
 
 When saving to STM32 Flash, the GUI first sends the current mode, setpoint, and gain values, then sends the Flash save command:
 
@@ -834,6 +900,8 @@ If STM32 returns a valid saved configuration, the GUI updates the `Set Point`, `
 ## GUI Graph
 
 The temperature axis defaults to **−60 °C to 900 °C** with a grid line every **5 °C**. The range selector also offers 160 °C and 950 °C upper limits. These are display settings only. Sensor specifications and firmware limits still apply.
+
+The following controls work with the preset ranges and the [custom temperature range](#custom-temperature-range-and-grid-step). The 5 °C spacing in the table refers to the default preset. When the selected scale is too dense for the available window height, the GUI can also skip closely spaced grid lines. Zoom in to see more detail.
 
 | Control | Action |
 |---|---|
@@ -878,6 +946,39 @@ Temperature approaches setpoint -> PID output decreases or stabilizes
 Temperature above setpoint -> PID output approaches 0%
 ```
 
+### Custom Temperature Range and Grid Step
+
+When tuning a controller around a fixed setpoint, a narrow temperature range makes it easier to see small changes. For example, a response that oscillates between 24.8 °C and 25.2 °C can look almost flat when the entire default range is visible. A range of 24 to 26 °C with a 0.1 °C step places the 25 °C setpoint at the center of the graph.
+
+1. Open the temperature range selector above the graph and select **Custom...**.
+2. Enter **Minimum (°C)** and **Maximum (°C)** to define the lower and upper limits of the temperature axis.
+3. Enter **Grid step (°C)** to set the spacing between neighboring grid lines. Both `0.5` and `0,5` are accepted.
+4. Click **Apply** to update the graph. Click **Fit** to see the entire selected range.
+
+| Example | Minimum (°C) | Maximum (°C) | Grid step (°C) | Intervals |
+|---|---:|---:|---:|---:|
+| Inspect small oscillations around 25 °C | 24 | 26 | 0.1 | 20 |
+| Observe a longer cooling response | 15 | 40 | 0.5 | 50 |
+| Reproduce the range shown in [issue #11](https://github.com/eylloztek/stm32-pid-temperature-controller/issues/11) | -60 | 200 | 1 | 260 |
+
+For the last example, the span is 260 °C. A 1 °C step produces 260 intervals and 261 grid positions when both endpoints are counted. Changing the step to 5 °C keeps the same limits and reduces the number of intervals to 52. If the step does not divide the span evenly, the final interval is shorter so the graph still ends at the requested maximum.
+
+#### Limits and Saved Preferences
+
+- The minimum must be lower than the maximum. The grid step must be positive and cannot exceed the selected span.
+- Each field accepts up to five digits before the decimal separator and three after it. A finer grid changes the display spacing only. The sensor and firmware determine the actual measurement resolution.
+- The GUI accepts up to 2,000 intervals. If a range exceeds this limit, increase the grid step or narrow the range. For example, a 0.1 °C step over 260 °C would require 2,600 intervals. A 0.2 °C step reduces this to 1,300.
+- **Apply** saves the selection locally. An asterisk in the range selector identifies a scale that differs from all three presets. Switching to a preset keeps the last custom values available when you reopen **Custom...**.
+- **Reset** fills the dialog with the default values of −60 °C, 900 °C, and 5 °C. Click **Apply** to use them. **Cancel** closes the dialog and leaves the current scale unchanged.
+
+The GUI restores the selected range from [graph_settings.json](#local-files-and-storage-locations) on the next launch. Changing the temperature scale leaves the setpoint, PID gains, and recorded samples unchanged. If the measured temperature or setpoint falls outside the selected limits, widen the range to bring the trace back into view. **Fit** only shows the range you selected.
+
+#### Reading and Clearing the Plot
+
+The horizontal axis counts samples. The GUI keeps the most recent 300 plotted samples, so the visible time span depends on how frequently the device sends telemetry. At one sample per second, the plot holds approximately five minutes of data.
+
+Use **CLEAR GRAPH** to remove the plotted history and reset the sample counter and response metrics. If plotting is active, new samples continue to appear. Changing the axis range lets you inspect the same measurements without clearing that history.
+
 ---
 
 ## GUI Live Data
@@ -913,6 +1014,8 @@ Thermal systems are slow, so these values may take time to become meaningful.
 
 ## Running the Project
 
+If your board is already programmed and transmitting compatible telemetry, go directly to [Step 3](#3-run-python-gui). The first two steps cover the firmware and hardware setup for the Nucleo-F446RE.
+
 ### 1. Prepare STM32 Project
 
 1. Open the project in STM32CubeIDE.
@@ -947,6 +1050,10 @@ Thermal systems are slow, so these values may take time to become meaningful.
 ---
 
 ### 3. Run Python GUI
+
+**Windows executable.** Download the [Windows x64 ZIP](#download-the-pid-temperature-gui), extract it, and open `PID-Temperature-GUI.exe`. Continue with the COM port selection below.
+
+**Python source.** Install the [Python dependencies](#python-side) and open a terminal in the folder containing `pid_temperature_controller_gui.py`.
 
 Run the GUI script:
 
