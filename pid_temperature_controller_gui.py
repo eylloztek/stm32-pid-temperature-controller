@@ -1,17 +1,130 @@
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, simpledialog
 
 import json
 import math
+import os
 import queue
 import re
+import sys
 import threading
 from collections import deque
 from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+from typing import NamedTuple
 
 import serial
 import serial.tools.list_ports
+
+
+MAX_INTERVALS = 2000
+
+
+def user_settings_directory():
+    return Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "PID-Temperature-GUI"
+
+
+def pid_settings_directory():
+    # A bundled app's __file__ can point into a temporary extraction directory.
+    if getattr(sys, "frozen", False):
+        return user_settings_directory()
+    return Path(__file__).resolve().parent
+
+
+class TemperatureScale(NamedTuple):
+    """Use integer millidegrees for exact tick placement, including fractional steps."""
+
+    minimum: int
+    maximum: int
+    step: int
+
+    @classmethod
+    def parse(cls, minimum, maximum, step):
+        values = []
+        for raw in (minimum, maximum, step):
+            value = str(raw).strip().replace(",", ".")
+            if not re.fullmatch(r"[+-]?(?:[0-9]{1,5}(?:\.[0-9]{0,3})?|\.[0-9]{1,3})", value):
+                raise ValueError("Enter numbers with up to 5 integer and 3 decimal digits.")
+            values.append(int(Decimal(value) * 1000))
+        low, high, spacing = values
+        if low >= high:
+            raise ValueError("Minimum must be lower than maximum.")
+        if not 0 < spacing <= high - low:
+            raise ValueError("Grid step must be positive and cannot exceed the temperature span.")
+        if high - low > MAX_INTERVALS * spacing:
+            raise ValueError(f"Use a larger step or a smaller range (maximum {MAX_INTERVALS:,} intervals).")
+        return cls(low, high, spacing)
+
+    @property
+    def intervals(self):
+        return (self.maximum - self.minimum) / self.step
+
+    @staticmethod
+    def label(value):
+        return f"{value / 1000:.3f}".rstrip("0").rstrip(".")
+
+    def fields(self):
+        return [self.label(v) for v in self]
+
+    def grid(self, height):
+        # Preserve the exact upper limit even if the final interval is shorter.
+        span = self.maximum - self.minimum
+        spacing = height / self.intervals
+        stride = max(1, math.ceil(14 / spacing))
+        line_stride = 1 if spacing >= 2 else stride
+        for i, value in enumerate(range(self.minimum, self.maximum, self.step * line_stride)):
+            offset = round(height * (value - self.minimum) / span)
+            if height - offset < 2:
+                continue
+            label = (i * line_stride) % stride == 0 and height - offset >= 14
+            yield offset, value, label
+        yield height, self.maximum, True
+
+
+class ScaleDialog(simpledialog.Dialog):
+    def __init__(self, parent, scale, default):
+        self.scale = scale
+        self.default = default
+        super().__init__(parent, "Temperature axis")
+
+    def body(self, parent):
+        self.entries = []
+        for row, name in enumerate(("Minimum (°C)", "Maximum (°C)", "Grid step (°C)")):
+            ttk.Label(parent, text=name).grid(row=row, column=0, sticky="w", padx=8, pady=5)
+            entry = ttk.Entry(parent, width=17)
+            entry.grid(row=row, column=1, sticky="ew", padx=8, pady=5)
+            self.entries.append(entry)
+        self.fill(self.scale)
+        ttk.Label(parent, text=f"Up to {MAX_INTERVALS:,} intervals. Decimals: 0.5 or 0,5.\nDisplay only. No commands are sent to the device.",
+                  justify="left").grid(row=3, column=0, columnspan=2, sticky="w", padx=8, pady=6)
+        return self.entries[0]
+
+    def fill(self, scale):
+        for entry, value in zip(self.entries, scale.fields()):
+            entry.delete(0, tk.END)
+            entry.insert(0, value)
+
+    def buttonbox(self):
+        box = ttk.Frame(self)
+        box.pack(fill=tk.X, padx=12, pady=(4, 12))
+        ttk.Button(box, text="Reset", command=lambda: self.fill(self.default)).pack(side=tk.LEFT)
+        ttk.Button(box, text="Cancel", command=self.cancel).pack(side=tk.RIGHT)
+        ttk.Button(box, text="Apply", command=self.ok).pack(side=tk.RIGHT, padx=6)
+        self.bind("<Return>", self.ok)
+        self.bind("<Escape>", self.cancel)
+
+    def validate(self):
+        try:
+            self.selection = TemperatureScale.parse(*(entry.get() for entry in self.entries))
+        except ValueError as exc:
+            messagebox.showerror("Invalid temperature scale", str(exc), parent=self)
+            return False
+        return True
+
+    def apply(self):
+        self.result = self.selection
 
 
 class TemperaturePlot:
@@ -19,15 +132,19 @@ class TemperaturePlot:
 
     SERIES = (("Temperature", "#1f77b4"), ("Set Point", "#e87914"), ("PID Output", "#249146"))
 
-    # Pixels per 5 °C interval. Zero fits the entire range into the panel.
+    # Pixels per grid interval. Zero fits the entire range into the panel.
     ROW_HEIGHTS = (0, 6, 9, 12, 16, 24, 32, 48)
     DETAIL = 16
     TOP = 12
     BOTTOM = 12
 
     def __init__(self, parent, ticks):
-        self.ticks = ticks
-        self.maxima = sorted({160, ticks[-1], 950})
+        self.settings_path = user_settings_directory() / "graph_settings.json"
+        self.default = TemperatureScale.parse(ticks[0], ticks[-1], ticks.step)
+        self.presets = [TemperatureScale.parse(ticks[0], high, ticks.step)
+                        for high in sorted({160, ticks[-1], 950})]
+        self.custom = self.default
+        self.scale = self.read_settings()
         self.row_height = self.DETAIL
         self.size = None
         self.x_limits = self.pid_limits = None
@@ -39,15 +156,15 @@ class TemperaturePlot:
 
         bar = tk.Frame(parent, bg="#d7e8f6")
         bar.pack(fill=tk.X, pady=(0, 6))
-        self.ranges = ttk.Combobox(bar, width=16, state="readonly",
-                                   values=[f"{ticks[0]} to {high} °C" for high in self.maxima])
-        self.ranges.current(self.maxima.index(ticks[-1]))
+        labels = [f"{p.label(p.minimum)} to {p.label(p.maximum)} °C" for p in self.presets]
+        self.ranges = ttk.Combobox(bar, width=22, state="readonly", values=labels + ["Custom..."])
+        self.show_selection()
         self.ranges.pack(side=tk.LEFT, padx=(0, 8))
         self.ranges.bind("<<ComboboxSelected>>", self.change_range)
 
         self.minus = ttk.Button(bar, text="−", width=3, command=lambda: self.zoom(-1))
         self.plus = ttk.Button(bar, text="+", width=3, command=lambda: self.zoom(1))
-        self.zoom_label = tk.Label(bar, width=5, bg="#d7e8f6")
+        self.zoom_label = tk.Label(bar, width=7, bg="#d7e8f6")
         for widget in (self.minus, self.zoom_label, self.plus):
             widget.pack(side=tk.LEFT)
         ttk.Button(bar, text="Fit", width=5, command=lambda: self.set_zoom(0)).pack(side=tk.LEFT, padx=(8, 2))
@@ -72,11 +189,61 @@ class TemperaturePlot:
         self.frame.bind("<B1-Motion>", self.drag)
         self.frame.bind("<ButtonRelease-1>", lambda event: self.frame.configure(cursor=""))
 
+    def read_settings(self):
+        try:
+            config = json.loads(self.settings_path.read_text(encoding="utf-8"))
+            scale = TemperatureScale.parse(config["minimum"], config["maximum"], config["step"])
+            self.custom = scale
+            if config["active"] == "custom":
+                return scale
+            return next(p for p in self.presets if p.maximum / 1000 == config["active"])
+        except (OSError, ValueError, KeyError, TypeError, StopIteration, RecursionError):
+            return self.default
+
+    def save_settings(self):
+        config = dict(zip(("minimum", "maximum", "step"), self.custom.fields()))
+        config["active"] = self.scale.maximum / 1000 if self.scale in self.presets else "custom"
+        temp = None
+        try:
+            self.settings_path.parent.mkdir(parents=True, exist_ok=True)
+            with NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.settings_path.parent,
+                                    delete=False) as stream:
+                temp = Path(stream.name)
+                json.dump(config, stream, indent=2)
+            temp.replace(self.settings_path)
+        except OSError as exc:
+            if temp is not None:
+                try:
+                    temp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            messagebox.showwarning("Graph settings", f"Settings apply to this session only.\n{exc}",
+                                   parent=self.frame)
+
+    def show_selection(self):
+        if self.scale in self.presets:
+            self.ranges.current(self.presets.index(self.scale))
+        else:
+            low, high, _ = self.scale.fields()
+            self.ranges.set(f"{low} to {high} °C *")
+
     def change_range(self, _event=None):
-        high = self.maxima[self.ranges.current()]
-        self.ticks = range(self.ticks[0], high + 1, self.ticks.step)
+        index = self.ranges.current()
+        if index == len(self.presets):
+            self.show_selection()
+            dialog = ScaleDialog(self.frame.winfo_toplevel(), self.custom, self.default)
+            if dialog.result is None:
+                return
+            self.custom = self.scale = dialog.result
+        elif 0 <= index < len(self.presets):
+            self.scale = self.presets[index]
+        else:
+            return
+        self.show_selection()
         self.anchor = (self.latest_temperature(), None)
+        self.row_height = min(self.row_height, self.ROW_HEIGHTS[-1])
         self.request_draw()
+        self.save_settings()
 
     def latest_temperature(self):
         for series in self.data[1:3]:
@@ -91,8 +258,9 @@ class TemperaturePlot:
 
     def temperature_at(self, y):
         # Use the last rendered scale while a resize or another zoom is pending.
-        high = self.size[2]
-        return high - (self.frame.canvasy(y) - self.TOP) * (high - self.ticks[0]) / self.height
+        scale = self.size[2]
+        fraction = (self.frame.canvasy(y) - self.TOP) / self.height
+        return (scale.maximum - fraction * (scale.maximum - scale.minimum)) / 1000
 
     def set_zoom(self, row_height, y=None):
         if self.size and self.anchor is None:
@@ -103,8 +271,11 @@ class TemperaturePlot:
         self.request_draw()
 
     def zoom_levels(self):
-        fit = (self.frame.winfo_height() - self.TOP - self.BOTTOM) / (len(self.ticks) - 1)
-        return [0] + [step for step in self.ROW_HEIGHTS if step > fit and step > 0]
+        fit = (self.frame.winfo_height() - self.TOP - self.BOTTOM) / self.scale.intervals
+        heights = self.ROW_HEIGHTS
+        if self.scale.intervals < 20:
+            heights += (64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048)
+        return [0] + [step for step in heights if step > fit and step > 0]
 
     def zoom(self, direction, y=None):
         levels = self.zoom_levels()
@@ -158,28 +329,23 @@ class TemperaturePlot:
         self.frame.delete("all")
         self.traces = [[], [], []]
         self.x_limits = self.pid_limits = None
-        self.size = (w, viewport, self.ticks[-1], self.row_height)
-        self.left, self.top = 66, self.TOP
-        self.width = w - 140
-        self.height = max(viewport - self.TOP - self.BOTTOM, (len(self.ticks) - 1) * self.row_height)
+        self.size = (w, viewport, self.scale, self.row_height)
+        self.left, self.top = (66 if self.scale in self.presets else 100), self.TOP
+        self.width = w - self.left - 74
+        self.height = max(viewport - self.TOP - self.BOTTOM, round(self.scale.intervals * self.row_height))
         h = self.height + self.TOP + self.BOTTOM
         self.frame.configure(scrollregion=(0, 0, w, h))
         self.minus.configure(state="disabled" if h == viewport else "normal")
-        at_max = self.row_height == self.ROW_HEIGHTS[-1] or len(self.zoom_levels()) == 1
+        at_max = self.row_height >= self.zoom_levels()[-1]
         self.plus.configure(state="disabled" if at_max else "normal")
         self.zoom_label.configure(text="Fit" if h == viewport else f"{self.row_height / self.DETAIL:.0%}")
 
-        # Only thin the labels when zoomed out. Every 5 °C grid line stays visible.
-        step = self.height / (len(self.ticks) - 1)
-        stride = next(n for n in (1, 2, 4, 5, 10, 20, 50, 100, 200) if n * step >= 14)
         text = self.frame.create_text
-        for i, value in enumerate(self.ticks):
-            y = self.top + round(self.height - i * step)
-            ends = value in (self.ticks[0], self.ticks[-1])
-            room = min(i, len(self.ticks) - 1 - i) * step >= 14
-            if ends or (room and value % (stride * self.ticks.step) == 0):
-                text(self.left - 8, y, text=str(value), anchor="e", font=("Segoe UI", -11))
-            color = "#bdc8d2" if value % 20 == 0 else "#e5e9ed"
+        for offset, value, show_label in self.scale.grid(self.height):
+            y = self.top + self.height - offset
+            if show_label:
+                text(self.left - 8, y, text=self.scale.label(value), anchor="e", font=("Segoe UI", -11))
+            color = "#bdc8d2" if value % (4 * self.scale.step) == 0 else "#e5e9ed"
             self.frame.create_line(self.left, y, self.left + self.width, y, fill=color)
         self.frame.create_rectangle(self.left, self.top, self.left + self.width, self.top + self.height, outline="#73818d")
 
@@ -261,11 +427,29 @@ class TemperaturePlot:
             used += 1
             points.clear()
 
+        # Intersect crossing segments with the selected range. Off-screen values
+        # must not produce false plateaus or huge coordinates on a narrow scale.
+        previous = None
         for x, value in zip(xs, values):
-            if math.isfinite(value):
-                points.extend((x, self.top + (high - value) * scale))
-            else:
+            if not math.isfinite(value):
                 finish_segment()
+                previous = None
+                continue
+            inside = low <= value <= high
+            if previous is not None:
+                px, pv = previous
+                if (pv < low <= value) or (pv > high >= value):
+                    edge = low if pv < low else high
+                    cross = px + (x - px) * ((edge - pv) / (value - pv))
+                    points.extend((cross, self.top + (high - edge) * scale))
+                if (pv >= low > value) or (pv <= high < value):
+                    edge = low if value < low else high
+                    cross = px + (x - px) * ((edge - pv) / (value - pv))
+                    points.extend((cross, self.top + (high - edge) * scale))
+                    finish_segment()
+            if inside:
+                points.extend((x, self.top + (high - value) * scale))
+            previous = (x, value)
         finish_segment()
         for item in items[used:]:
             self.frame.delete(item)
@@ -274,13 +458,14 @@ class TemperaturePlot:
     def draw(self):
         self.pending = None
         w, h = self.frame.winfo_width(), self.frame.winfo_height()
-        if w < 160 or h < 140:
+        if w < 200 or h < 140:
             return
-        if self.size != (w, h, self.ticks[-1], self.row_height):
+        if self.size != (w, h, self.scale, self.row_height):
             self.layout(w, h)
         if self.anchor is not None:
             value, pointer = self.anchor
-            fraction = (self.ticks[-1] - value) / (self.ticks[-1] - self.ticks[0])
+            fraction = (self.scale.maximum - value * 1000) / (self.scale.maximum - self.scale.minimum)
+            fraction = max(0.0, min(1.0, fraction))
             offset = self.top + fraction * self.height - (h / 2 if pointer is None else pointer)
             self.frame.yview_moveto(offset / (self.top + self.height + self.BOTTOM))
             self.anchor = None
@@ -289,7 +474,7 @@ class TemperaturePlot:
         first, last = self.x_limits
         scale = self.width / (last - first)
         xs = [self.left + (sample - first) * scale for sample in samples]
-        limits = self.ticks[0], self.ticks[-1]
+        limits = self.scale.minimum / 1000, self.scale.maximum / 1000
         self.draw_trace(0, xs, temperature, limits)
         self.draw_trace(1, xs, setpoint, limits)
         self.draw_trace(2, xs, output, self.pid_limits)
@@ -434,9 +619,7 @@ class PIDTemperatureControllerGUI:
         self.current_mode = "COOLING"
         self.current_autotune_mode = "NO_OVERSHOOT"
         self.current_gain_preset = None
-        self.local_pid_config_path = Path(__file__).resolve().with_name(
-            "saved_pid_values.json"
-        )
+        self.local_pid_config_path = pid_settings_directory() / "saved_pid_values.json"
 
         self.temperature_var = tk.StringVar(value="-- °C")
         self.humidity_var = tk.StringVar(value="-- %")
@@ -1663,6 +1846,7 @@ class PIDTemperatureControllerGUI:
         config_to_save["saved_at"] = datetime.now().isoformat(timespec="seconds")
 
         try:
+            self.local_pid_config_path.parent.mkdir(parents=True, exist_ok=True)
             self.local_pid_config_path.write_text(
                 json.dumps(config_to_save, indent=4),
                 encoding="utf-8"
