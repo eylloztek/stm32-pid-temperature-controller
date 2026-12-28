@@ -30,6 +30,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include "flash.h"
+
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -663,10 +665,14 @@ int main(void) {
 	MX_TIM3_Init();
 	/* USER CODE BEGIN 2 */
 	loggerInit(LOG_LEVEL_INFO);
+	
+	stm32F446_flash_test();//stm32F446 flash test
+
+#if 0
 
 	ssd1306_Init();
 	LOG_INFO("OLED initialized");
-
+	
 	displayMainMenu(temperatureSetPoint, 0.0f, 0);
 
 	BME280_GetDefaultConfig(&bme280Config);
@@ -797,6 +803,8 @@ int main(void) {
 
 		HAL_Delay(5);
 	}
+
+#endif	
 	/* USER CODE END 3 */
 }
 
