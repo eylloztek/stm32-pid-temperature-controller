@@ -6,19 +6,20 @@ The project supports both **cooling** and **heating** control modes. In cooling 
 
 ## Download the PID Temperature GUI
 
-**[Download for Windows x64 (ZIP)](https://github.com/eylloztek/stm32-pid-temperature-controller/releases/download/v0.1.0-beta.1/PID-Temperature-GUI-0.1.0-beta.1-win-x64.zip)** · **v0.1.0-beta.1** · Pre-release
+**[Windows x64 (ZIP)](https://github.com/eylloztek/stm32-pid-temperature-controller/releases/download/v0.1.0-beta.2/PID-Temperature-GUI-0.1.0-beta.2-win-x64.zip)** · **[Linux x64 (tar.gz)](https://github.com/eylloztek/stm32-pid-temperature-controller/releases/download/v0.1.0-beta.2/PID-Temperature-GUI-0.1.0-beta.2-linux-x64.tar.gz)** · [v0.1.0-beta.2 pre-release](https://github.com/eylloztek/stm32-pid-temperature-controller/releases/tag/v0.1.0-beta.2)
 
-The Windows package includes the desktop application, Python runtime, and required libraries. Extract the ZIP and open `PID-Temperature-GUI.exe`. You can run the application without installing Python, downloading a separate `.py` file, or cloning the STM32 project.
+Both desktop packages include the Python runtime, Tk, and the libraries the GUI needs. You can run the application without installing Python, downloading a separate `.py` file, or cloning the STM32 project.
 
 The GUI runs on your computer. The microcontroller reads the sensor, runs the PID loop, and drives the actuator. If your board already runs compatible firmware, you can connect it directly to the GUI. To build the controller on a Nucleo-F446RE, follow [Running the Project](#running-the-project).
 
 | Download | When to use it |
 |---|---|
-| [Windows x64 application](https://github.com/eylloztek/stm32-pid-temperature-controller/releases/download/v0.1.0-beta.1/PID-Temperature-GUI-0.1.0-beta.1-win-x64.zip) | Run the packaged GUI on 64-bit Windows. |
-| [GUI source code](https://github.com/eylloztek/stm32-pid-temperature-controller/releases/download/v0.1.0-beta.1/PID-Temperature-GUI-0.1.0-beta.1-source.zip) | Inspect or modify the Python application. See [Python Side](#python-side) for dependencies. |
-| [SHA256SUMS.txt](https://github.com/eylloztek/stm32-pid-temperature-controller/releases/download/v0.1.0-beta.1/SHA256SUMS.txt) | Compare the SHA-256 hash of your download with the value for the matching filename. |
+| [Windows x64 application](https://github.com/eylloztek/stm32-pid-temperature-controller/releases/download/v0.1.0-beta.2/PID-Temperature-GUI-0.1.0-beta.2-win-x64.zip) | Extract the ZIP and open `PID-Temperature-GUI.exe`. |
+| [Linux x64 application](https://github.com/eylloztek/stm32-pid-temperature-controller/releases/download/v0.1.0-beta.2/PID-Temperature-GUI-0.1.0-beta.2-linux-x64.tar.gz) | Extract the archive on Linux and run `./PID-Temperature-GUI` from the extracted folder. See [Linux setup](#standalone-linux-gui). |
+| [GUI source code](https://github.com/eylloztek/stm32-pid-temperature-controller/releases/download/v0.1.0-beta.2/PID-Temperature-GUI-0.1.0-beta.2-source.zip) | Inspect or modify the Python application. See [Python Side](#python-side) for dependencies. |
+| [SHA256SUMS.txt](https://github.com/eylloztek/stm32-pid-temperature-controller/releases/download/v0.1.0-beta.2/SHA256SUMS.txt) | Compare the SHA-256 hash of your download with the value for the matching filename. |
 
-The links above point to [v0.1.0-beta.1](https://github.com/eylloztek/stm32-pid-temperature-controller/releases/tag/v0.1.0-beta.1). For newer builds, open [Releases](https://github.com/eylloztek/stm32-pid-temperature-controller/releases) and select the file ending in `-win-x64.zip` under **Assets**. GitHub's automatically generated **Source code (zip)** contains the repository files and does not include the Windows executable.
+For newer builds, open [Releases](https://github.com/eylloztek/stm32-pid-temperature-controller/releases) and select the file ending in `-win-x64.zip` or `-linux-x64.tar.gz` under **Assets**. The `-source.zip` package contains just the GUI script, its Python requirements, and the license. GitHub's automatic **Source code** archives contain the repository at the release tag and exclude the packaged applications.
 
 [Connect a different board](#using-the-gui-with-other-microcontrollers) · [Configure the graph](#custom-temperature-range-and-grid-step) · [View the GUI](#python-gui-overview)
 
@@ -45,7 +46,7 @@ The STM32 firmware also sends telemetry data over UART. A Python Tkinter GUI rec
 - Custom BME280 driver
 - BME280 temperature, humidity, and pressure measurement
 - SSD1306 OLED display support
-- [Standalone Windows x64 GUI](#download-the-pid-temperature-gui) with a bundled Python runtime
+- [Standalone GUI for Windows x64 and Linux x64](#download-the-pid-temperature-gui) with a bundled Python runtime
 - UART communication with Python GUI
 - Real-time temperature and setpoint plotting
 - [Custom temperature limits and grid spacing](#custom-temperature-range-and-grid-step) with automatic local storage
@@ -98,11 +99,38 @@ The STM32 firmware also sends telemetry data over UART. A Python Tkinter GUI rec
 
 ### Standalone Windows GUI
 
-For the [Windows x64 package](#download-the-pid-temperature-gui), extract the archive to a folder you can access and launch the executable from that folder. You can open the GUI and configure the graph before connecting a board. Live measurements require a serial connection to a device that sends compatible telemetry.
+For the [Windows x64 package](#download-the-pid-temperature-gui), extract the archive to a folder you can access and open `PID-Temperature-GUI.exe` from that folder. You can open the GUI and configure the graph before connecting a board. Live measurements require a serial connection to a device that sends compatible telemetry.
+
+### Standalone Linux GUI
+
+The [Linux x64 package](#download-the-pid-temperature-gui) targets x86-64 desktops with X11 or XWayland. Run `uname -m` to check your architecture. If it prints `x86_64`, use the Linux archive. On ARM systems such as an ARM64 Raspberry Pi, use the [Python source](#python-side) with a compatible Python and Tk installation.
+
+Open a terminal in the download directory. Extract the archive on Linux so that the executable permissions and symbolic links are preserved. Use a fresh directory for each version to avoid mixing libraries from different builds.
+
+```bash
+mkdir -p "$HOME/Applications/pid-gui-0.1.0-beta.2"
+tar -xzf PID-Temperature-GUI-0.1.0-beta.2-linux-x64.tar.gz -C "$HOME/Applications/pid-gui-0.1.0-beta.2"
+cd "$HOME/Applications/pid-gui-0.1.0-beta.2/PID-Temperature-GUI"
+./PID-Temperature-GUI
+```
+
+Keep `PID-Temperature-GUI` and its `_internal` directory together. The executable loads its bundled libraries from that directory. To move the application, move the entire extracted folder.
+
+You can check the graph controls before connecting the board. For live data, follow [GUI Serial Settings](#gui-serial-settings). The [Linux guide](docs/linux-gui.md) also covers serial permissions, display errors, and a hardware test checklist. A copy of the guide is included in the archive.
+
+#### Verify the download
+
+To check the archive before extracting it, download [SHA256SUMS.txt](https://github.com/eylloztek/stm32-pid-temperature-controller/releases/download/v0.1.0-beta.2/SHA256SUMS.txt) from the same release into the download directory. On Linux, run the following command there.
+
+```bash
+sha256sum --check --ignore-missing SHA256SUMS.txt
+```
+
+Look for the exact archive name followed by `OK`. The command skips files you did not download. If the checksum fails, discard the archive and download it again.
 
 ### Python Side
 
-The following requirements apply when you run the GUI from source. If you use the Windows executable, skip this setup.
+The following requirements apply when you run the GUI from source. Skip this setup if you downloaded the packaged application for Windows or Linux.
 
 - Python 3.x
 - Tkinter
@@ -116,6 +144,18 @@ pip install pyserial
 ```
 
 Tkinter is usually included with Python on Windows. On Linux, it may need to be installed separately depending on the distribution.
+
+On Ubuntu, extract the GUI source ZIP, open a terminal in the folder containing `pid_temperature_controller_gui.py` and `requirements.txt`, and run the following commands. The virtual environment keeps the GUI dependencies separate from the system Python installation.
+
+```bash
+sudo apt-get update
+sudo apt-get install python3-venv python3-tk
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python pid_temperature_controller_gui.py
+```
+
+If you cloned the full repository, use `.venv/bin/python -m pip install pyserial==3.5` in place of the requirements command. The release workflow adds `requirements.txt` when it creates the GUI source ZIP.
 
 ---
 
@@ -679,12 +719,21 @@ The GUI should match the STM32 USART2 configuration:
 
 | Setting | Value |
 |---|---|
-| COM Port | ST-LINK virtual COM port |
+| COM Port | ST-LINK virtual COM port, for example `COM5` on Windows or `/dev/ttyACM0` on Linux |
 | Baudrate | 115200 |
 | Stop Bits | One |
 | Parity | None |
 
-After selecting the correct COM port, click `Connect`.
+Connect the board over USB and click **⟳** next to **COM Port** to refresh the list. On Linux, the same dropdown shows device paths. A Nucleo board connected through ST-LINK often appears as `/dev/ttyACM0`. A USB-to-UART adapter may appear as `/dev/ttyUSB0`. The number can change, so check which entry appears when you plug in the board.
+
+After selecting the correct port, click **Connect**. Check the live values before pressing **START**, which sends the current controller settings and starts a control run.
+
+#### Troubleshooting a Linux serial connection
+
+- **Port missing.** Check that the USB cable supports data, reconnect the board, and refresh the list.
+- **Permission denied.** Run `ls -l /dev/ttyACM0` with your actual device path and compare the device group with the output of `id -nG`. If the device belongs to `dialout`, follow the [serial access instructions](docs/linux-gui.md#if-the-connection-fails). Run the GUI as your normal user.
+- **Device busy.** Close any serial monitor or IDE terminal that has the same port open, then reconnect.
+- **Connected but no readings.** Check the baud rate and the [telemetry format](#uart-telemetry-format). The GUI expects a setpoint and a temperature on the same line.
 
 ### Using the GUI with Other Microcontrollers
 
@@ -846,12 +895,14 @@ The load source can be selected from:
 
 The GUI keeps the controller configuration and the graph preferences in separate files. This lets you zoom in on a response or change the temperature range without overwriting a set of tuned PID gains.
 
-| File | Windows executable | Running the Python script |
-|---|---|---|
-| `saved_pid_values.json` | `%LOCALAPPDATA%\PID-Temperature-GUI` | In the same directory as `pid_temperature_controller_gui.py` |
-| `graph_settings.json` | `%LOCALAPPDATA%\PID-Temperature-GUI` | The same folder on Windows, or `~/PID-Temperature-GUI` when `LOCALAPPDATA` is unset |
+| File | Windows package | Linux package | Running the Python script |
+|---|---|---|---|
+| `saved_pid_values.json` | `%LOCALAPPDATA%\PID-Temperature-GUI` | `~/PID-Temperature-GUI` | In the same directory as `pid_temperature_controller_gui.py` |
+| `graph_settings.json` | `%LOCALAPPDATA%\PID-Temperature-GUI` | `~/PID-Temperature-GUI` | The same settings directory as the package for your operating system |
 
-To find the Windows files, paste `%LOCALAPPDATA%\PID-Temperature-GUI` into the File Explorer address bar after saving your settings. If you switch from the Python script to the executable, the two versions look for saved PID values in different folders. To reuse a saved configuration, close the GUI, back up any existing destination file, and copy `saved_pid_values.json` from the script directory into the Windows settings folder. Reopen the GUI, select **GUI** under **Load from**, and click **LOAD PID VALUES**. Review the values before starting control.
+On Windows, paste `%LOCALAPPDATA%\PID-Temperature-GUI` into the File Explorer address bar after saving your settings. On Linux, open `~/PID-Temperature-GUI` in your home directory. The GUI uses `LOCALAPPDATA` when set and falls back to the home directory otherwise. You can replace the packaged application without moving your settings.
+
+If you switch from the Python script to a packaged application, the two versions look for saved PID values in different folders. To reuse a saved configuration, close the GUI, back up any existing destination file, and copy `saved_pid_values.json` from the script directory into the settings folder for your operating system. Reopen the GUI, select **GUI** under **Load from**, and click **LOAD PID VALUES**. Review the values before starting control.
 
 #### Running from the Python Script
 
@@ -1053,6 +1104,8 @@ If your board is already programmed and transmitting compatible telemetry, go di
 
 **Windows executable.** Download the [Windows x64 ZIP](#download-the-pid-temperature-gui), extract it, and open `PID-Temperature-GUI.exe`. Continue with the COM port selection below.
 
+**Linux executable.** Follow the [Linux setup instructions](#standalone-linux-gui) to extract and launch the package. If you already extracted it, open a terminal in the folder containing `_internal` and run `./PID-Temperature-GUI`.
+
 **Python source.** Install the [Python dependencies](#python-side) and open a terminal in the folder containing `pid_temperature_controller_gui.py`.
 
 Run the GUI script:
@@ -1061,9 +1114,11 @@ Run the GUI script:
 python pid_temperature_controller_gui.py
 ```
 
-Then:
+If you created the Ubuntu virtual environment above, use `.venv/bin/python pid_temperature_controller_gui.py` to start the GUI again.
 
-1. Select the correct COM port.
+Once the GUI is open, follow the same steps on both operating systems.
+
+1. Select the [serial port](#gui-serial-settings) for your board in the **COM Port** list.
 2. Select `115200` baudrate.
 3. Click `Connect`.
 4. Select `COOLING` or `HEATING` mode.
